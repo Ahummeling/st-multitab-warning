@@ -1,0 +1,45 @@
+#multitab_warning {
+    position: fixed;
+    top: calc(var(--topBarBlockSize, 50px) + 5px);
+    left: 50%;
+    transform: translateX(-50%);
+    width: min(720px, calc(100vw - 20px));
+    z-index: 9000;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 14px;
+    border: 2px solid var(--golden, rgb(248, 211, 0));
+    border-radius: 10px;
+    background-color: var(--SmartThemeBlurTintColor, rgb(23, 23, 23));
+    color: var(--SmartThemeBodyColor, rgb(220, 220, 210));
+    font-size: var(--mainFontSize, 15px);
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+}
+
+#multitab_warning .multitab_warning_icon {
+    color: var(--golden, rgb(248, 211, 0));
+    font-size: 1.5em;
+}
+
+#multitab_warning .multitab_warning_text {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+#multitab_warning .multitab_warning_details {
+    opacity: 0.8;
+    font-size: 0.9em;
+}
+
+#multitab_warning .multitab_warning_actions {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+#multitab_warning .menu_button {
+    white-space: nowrap;
+}
