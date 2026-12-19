@@ -43,3 +43,45 @@
 #multitab_warning .menu_button {
     white-space: nowrap;
 }
+
+/* The pill stays in the top bar for as long as the warning is true. */
+#multitab_warning_pill {
+    flex: 0 0 auto;
+    align-self: center;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0 6px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    background-color: var(--golden, rgb(248, 211, 0));
+    color: rgb(25, 25, 25);
+    font-size: calc(var(--mainFontSize, 15px) * 0.85);
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+#multitab_warning_pill:focus-visible {
+    outline: 2px solid var(--SmartThemeBodyColor, rgb(220, 220, 210));
+    outline-offset: 2px;
+}
+
+#multitab_warning_pill.multitab_warning_pill_floating {
+    position: fixed;
+    top: 5px;
+    left: 5px;
+    z-index: 9000;
+}
+
+/* On narrow screens, only the icon fits between the top bar icons. */
+@media screen and (max-width: 1000px) {
+    #multitab_warning_pill {
+        margin: 0 2px;
+        padding: 4px 7px;
+    }
+
+    #multitab_warning_pill .multitab_warning_pill_label {
+        display: none;
+    }
+}

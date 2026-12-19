@@ -10,18 +10,23 @@
 
 const FILE_NAME = 'st-multitab-warning.json';
 const HEARTBEAT_MS = 30_000;
+// Two pages that write the file at the same time can remove each other's record.
+// A random delay makes this rare, and the next heartbeat adds the record again.
+const JITTER_MS = 5_000;
+const SETTLE_MS = 3_000;
 // Browsers can run the timers of hidden tabs only once a minute.
 const ACTIVE_MS = 150_000;
 const KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_PAGES = 100;
-const SESSION_KEY = 'st-multitab-warning.page-id';
+const SESSION_KEY = 'st-multitab-warning.earlier-page-ids';
+const MAX_EARLIER_PAGES = 20;
 const LOG_PREFIX = '[MultitabWarning]';
 
 const context = SillyTavern.getContext();
 const pageId = context.uuidv4();
-// A reload keeps sessionStorage, so the record with this id is this tab before the reload.
-const previousPageId = sessionStorage.getItem(SESSION_KEY);
-sessionStorage.setItem(SESSION_KEY, pageId);
+// A reload keeps sessionStorage, so these records are this tab before each reload.
+const earlierPageIds = readEarlierPageIds();
+sessionStorage.setItem(SESSION_KEY, JSON.stringify([pageId, ...earlierPageIds].slice(0, MAX_EARLIER_PAGES)));
 const device = describeDevice();
 
 /** Server clock minus local clock, in milliseconds. Devices can have different clocks. */
@@ -31,9 +36,21 @@ let openedAt = null;
 /** The records of all pages, as last read or written. */
 let pages = {};
 let busy = false;
-let dismissedActiveKey = null;
-let acknowledgedAt = 0;
+/** The warning that is shown now, or null. */
+let warning = null;
+/** The warning whose banner was dismissed, or null. The pill stays. */
+let dismissed = null;
 let banner = null;
+let pill = null;
+
+function readEarlierPageIds() {
+    try {
+        const ids = JSON.parse(sessionStorage.getItem(SESSION_KEY) ?? '[]');
+        return Array.isArray(ids) ? ids.filter(id => typeof id === 'string') : [];
+    } catch {
+        return [];
+    }
+}
 
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const serverNow = () => Date.now() + serverOffset;
@@ -75,7 +92,7 @@ async function readPages() {
     return isRecord(data?.pages) ? data.pages : {};
 }
 
-function writePages(nextPages, keepalive = false) {
+function writePages(nextPages) {
     const bytes = new TextEncoder().encode(JSON.stringify({ pages: nextPages }));
     let binary = '';
     for (const byte of bytes) binary += String.fromCharCode(byte);
@@ -83,7 +100,6 @@ function writePages(nextPages, keepalive = false) {
         method: 'POST',
         headers: context.getRequestHeaders(),
         body: JSON.stringify({ name: FILE_NAME, data: btoa(binary) }),
-        keepalive,
     });
 }
 
@@ -116,45 +132,113 @@ function otherPages() {
     return Object.entries(pages).filter(([id, page]) => {
         if (id === pageId) return false;
         // A duplicated tab copies sessionStorage. Its original keeps sending records after this page opened.
-        if (id === previousPageId && (page.closed || page.lastSeen <= openedAt)) return false;
+        if (earlierPageIds.includes(id) && page.lastSeen <= openedAt) return false;
         return true;
     });
 }
 
-function render(now) {
+function findWarning(now) {
     const others = otherPages();
+    // Version 1.0 marked a page as closed when it was closed.
     const active = others.filter(([, page]) => !page.closed && now - page.lastSeen < ACTIVE_MS);
     if (active.length > 0) {
-        const key = active.map(([id]) => id).sort().join(',');
-        if (key === dismissedActiveKey) return hideBanner();
-        return showBanner({
+        return {
+            kind: 'active',
+            ids: active.map(([id]) => id),
+            label: 'Open elsewhere',
             text: 'SillyTavern is also open in another tab or on another device. '
                 + 'If both copies save, the older copy can undo edits made in the other one, for example in lorebooks. '
                 + 'Close the other copy, or reload it (F5) before you use it.',
             details: 'Also open: ' + active
                 .map(([, page]) => `${page.device} (opened ${formatTime(page.openedAt)})`)
                 .join('; '),
-            buttons: [{ label: 'Dismiss', onClick: () => { dismissedActiveKey = key; hideBanner(); } }],
-        });
+            buttons: [{ label: 'Dismiss', onClick: dismissBanner }],
+        };
     }
 
-    const since = Math.max(openedAt, acknowledgedAt);
-    const usedLater = others.filter(([, page]) => page.lastSeen > since);
+    // This page stays out of date until it is reloaded, also after the banner is dismissed.
+    const usedLater = others.filter(([, page]) => page.lastSeen > openedAt);
     if (usedLater.length > 0) {
-        const [, latest] = usedLater.reduce((a, b) => (b[1].lastSeen > a[1].lastSeen ? b : a));
-        return showBanner({
+        const [latestId, latest] = usedLater.reduce((a, b) => (b[1].lastSeen > a[1].lastSeen ? b : a));
+        return {
+            kind: 'stale',
+            ids: [`${latestId}@${latest.lastSeen}`],
+            label: 'Reload needed',
             text: 'SillyTavern was used in another tab or on another device after this page was loaded. '
                 + 'This page can still hold old lorebooks, and saving here can undo the newer edits. '
                 + 'Reload this page before you edit anything.',
             details: `Last used: ${latest.device} at ${formatTime(latest.lastSeen)}`,
             buttons: [
                 { label: 'Reload now', onClick: () => location.reload() },
-                { label: 'Dismiss', onClick: () => { acknowledgedAt = serverNow(); hideBanner(); } },
+                { label: 'Dismiss', onClick: dismissBanner },
             ],
-        });
+        };
     }
 
+    return null;
+}
+
+function render(now) {
+    warning = findWarning(now);
+    if (!warning) {
+        hidePill();
+        hideBanner();
+        return;
+    }
+    showPill(warning);
+    if (isDismissed(warning)) {
+        hideBanner();
+    } else {
+        showBanner(warning);
+    }
+}
+
+// The banner shows again when a copy opens, or when a copy is used later, but not when a copy goes away.
+function isDismissed({ kind, ids }) {
+    return dismissed?.kind === kind && ids.every(id => dismissed.ids.includes(id));
+}
+
+function dismissBanner() {
+    dismissed = warning;
     hideBanner();
+}
+
+function reopenBanner() {
+    if (!warning) return;
+    dismissed = null;
+    showBanner(warning);
+}
+
+function showPill({ label, details }) {
+    if (!pill) {
+        pill = document.createElement('div');
+        pill.id = 'multitab_warning_pill';
+        pill.setAttribute('role', 'button');
+        pill.tabIndex = 0;
+        pill.addEventListener('click', reopenBanner);
+        pill.addEventListener('keydown', event => {
+            if (event.key === 'Enter' || event.key === ' ') reopenBanner();
+        });
+        const topBar = document.getElementById('top-settings-holder');
+        if (topBar) {
+            topBar.append(pill);
+        } else {
+            pill.classList.add('multitab_warning_pill_floating');
+            document.body.append(pill);
+        }
+    }
+    const icon = document.createElement('i');
+    icon.className = 'fa-solid fa-triangle-exclamation';
+    const text = document.createElement('span');
+    text.className = 'multitab_warning_pill_label';
+    text.textContent = label;
+    pill.replaceChildren(icon, text);
+    pill.title = `${details}\nClick for details.`;
+}
+
+function hidePill() {
+    pill?.remove();
+    pill = null;
 }
 
 function showBanner({ text, details, buttons }) {
@@ -193,20 +277,24 @@ function hideBanner() {
     banner = null;
 }
 
+function scheduleHeartbeat(delay) {
+    setTimeout(async () => {
+        await heartbeat();
+        scheduleHeartbeat(HEARTBEAT_MS + Math.random() * JITTER_MS);
+    }, delay);
+}
+
 jQuery(() => {
     heartbeat();
-    setInterval(heartbeat, HEARTBEAT_MS);
+    // A second heartbeat soon after loading adds this page again if another page removed it.
+    scheduleHeartbeat(SETTLE_MS + Math.random() * JITTER_MS);
     document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible') heartbeat();
     });
     window.addEventListener('pageshow', event => {
         if (event.persisted) heartbeat();
     });
-    // Mark this page as closed, so other pages stop the "also open" warning at once.
-    window.addEventListener('pagehide', () => {
-        const own = pages[pageId];
-        if (!own) return;
-        writePages({ ...pages, [pageId]: { ...own, closed: true, lastSeen: serverNow() } }, true)
-            .catch(() => {});
-    });
+    // A closing page does not write the file: it cannot read the newest records first,
+    // so it would remove the records of pages that opened after its last heartbeat.
+    // Other pages count it as closed when its heartbeats stop.
 });
